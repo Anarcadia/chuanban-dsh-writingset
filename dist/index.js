@@ -204,9 +204,17 @@ export function apply(ctx, config = {}) {
       return ctx.systemPrompt.variable(
         'writing_active_brick',
         (context) => {
-          // DSH agent-loop 注册 prompt 变量时以 context.agent 携带会话事实
-          // （源码原句：variable("cwd", (context) => context.agent?.session.header.cwd)）
-          const cwd = context?.agent?.session?.header?.cwd;
+          // DSH 0.3.0+ 由 ctx.workingDirectory.get(session) 托管会话实时工作目录；
+          // 兼容回退 DSH 0.2.x agent-loop 的 context.agent?.session.header.cwd
+          let wd;
+          try {
+            wd = typeof ctx.get === 'function' ? ctx.get('workingDirectory') : ctx.workingDirectory;
+          } catch {
+            wd = undefined;
+          }
+          const session = context?.agent?.session;
+          const cwd = (wd && session && typeof wd.get === 'function' ? wd.get(session) : undefined)
+            ?? session?.header?.cwd;
           const workspaceDocs
             = resolveWorkspacePromptMode(config) === 'workspace'
               ? readWorkspaceDocs(cwd)

@@ -14,10 +14,18 @@
 import { existsSync } from 'node:fs';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { inflateRawSync } from 'node:zlib';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 
 export const name = 'doc-bridge';
 export const inject = ['tools', 'fs'];
+
+const IS_WIN = process.platform === 'win32';
+
+function isSamePath(a: string, b: string): boolean {
+  const na = resolve(a);
+  const nb = resolve(b);
+  return IS_WIN ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
 
 function parsePathArg(value: unknown, label: string): string {
   if (typeof value !== 'string' || value.trim().length === 0) {
@@ -26,8 +34,34 @@ function parsePathArg(value: unknown, label: string): string {
   return value;
 }
 
-async function toRealPath(ctx: any, rawPath: unknown, label: string): Promise<{ display: string; real: string }> {
-  const target = await ctx.fs.resolve(parsePathArg(rawPath, label));
+async function resolveSessionOptions(ctx: any, exec?: any): Promise<{ cwd?: string; signal?: AbortSignal } | undefined> {
+  if (!exec || typeof exec !== 'object') return undefined;
+  let cwd: string | undefined;
+  let wd: any;
+  try {
+    wd = typeof ctx.get === 'function' ? ctx.get('workingDirectory') : ctx.workingDirectory;
+  } catch {
+    wd = undefined;
+  }
+  if (exec.agent) {
+    if (wd && typeof wd.ensure === 'function') {
+      cwd = await wd.ensure(exec.agent, exec.signal);
+    } else if (wd && exec.agent.session && typeof wd.get === 'function') {
+      cwd = wd.get(exec.agent.session);
+    } else if (typeof exec.agent.session?.header?.cwd === 'string') {
+      cwd = exec.agent.session.header.cwd;
+    }
+  }
+  const opts: { cwd?: string; signal?: AbortSignal } = {};
+  if (cwd !== undefined) opts.cwd = cwd;
+  if (exec.signal !== undefined) opts.signal = exec.signal;
+  return Object.keys(opts).length > 0 ? opts : undefined;
+}
+
+async function toRealPath(ctx: any, rawPath: unknown, label: string, exec?: any): Promise<{ display: string; real: string }> {
+  const raw = parsePathArg(rawPath, label);
+  const opts = await resolveSessionOptions(ctx, exec);
+  const target = opts ? await ctx.fs.resolve(raw, opts) : await ctx.fs.resolve(raw);
   return { display: target.displayPath, real: ctx.fs.processPath(target) };
 }
 
@@ -364,12 +398,12 @@ export function apply(ctx: any): void {
       },
       render: (_args, v) => [{ type: 'text', text: `Converted ${v.source} \u2192 ${v.destination} (${v.characters} chars)\n\n${v.preview}` }],
     },
-    async execute(args) {
-      const src = await toRealPath(ctx, args.file_path, 'file_path');
+    async execute(args, exec?: any) {
+      const src = await toRealPath(ctx, args.file_path, 'file_path', exec);
       const rawDst = args.destination
-        ? await toRealPath(ctx, args.destination, 'destination')
+        ? await toRealPath(ctx, args.destination, 'destination', exec)
         : { display: src.display.replace(/\.docx$/i, '') + '.md', real: src.real.replace(/\.docx$/i, '') + '.md' };
-      if (src.real === rawDst.real) {
+      if (isSamePath(src.real, rawDst.real)) {
         throw new Error(`Destination must differ from source file_path: "${src.display}"`);
       }
       const dst = ensureNonOverwritingMdTarget(rawDst, existsSync);
@@ -409,12 +443,12 @@ export function apply(ctx: any): void {
       },
       render: (_args, v) => [{ type: 'text', text: `Exported ${v.source} \u2192 ${v.destination} (${v.bytes} bytes, new .docx)` }],
     },
-    async execute(args) {
-      const src = await toRealPath(ctx, args.file_path, 'file_path');
+    async execute(args, exec?: any) {
+      const src = await toRealPath(ctx, args.file_path, 'file_path', exec);
       const rawDst = args.destination
-        ? await toRealPath(ctx, args.destination, 'destination')
+        ? await toRealPath(ctx, args.destination, 'destination', exec)
         : { display: src.display.replace(/\.md$/i, '') + '.docx', real: src.real.replace(/\.md$/i, '') + '.docx' };
-      if (src.real === rawDst.real) {
+      if (isSamePath(src.real, rawDst.real)) {
         throw new Error(`Destination must differ from source file_path: "${src.display}"`);
       }
       const dst = ensureNonOverwritingDocxTarget(rawDst, existsSync);

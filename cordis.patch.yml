@@ -1,13 +1,13 @@
 # DeepSeek Harness (DSH) 纯净写作协作模式插件声明式补丁
 # 默认将前台预设指向「写作协作模式」，并通过 writing-brick-injector 动态注入所选初始预设
 #
-# 纯净工具面说明（DSH 0.2.0-rc.2 源码核验）：
-# - @deepseek-ai/dsh-tool-fs 的 Config 仅接受 readLimit / readMaxLineLength /
-#   readMaxBytes / readStreamMinSize 四个数值参数，不存在 read/write/edit/readImage
-#   布尔开关；read/write/edit 随插件挂载整组注册，无需也无法逐个开关。
-# - read_image 由 tool-fs 在 attachments 服务可见时自动注册（ctx.inject(['attachments'])）；
-#   组内 isolate attachments 切断 base bundle 根作用域的 attachment-local 服务，
-#   使 read_image 不注册——这是实现「仅 read/write/edit」设计意图的正规途径。
+# 纯净工具面说明（DSH 0.2.0-rc.2 ~ 0.3.0-rc.2 源码核验）：
+# - DSH 0.2.x 中 @deepseek-ai/dsh-tool-fs 无工具布尔开关，需借组内 isolate attachments
+#   切断根作用域 attachment-local 服务，使 read_image 不注册；
+# - DSH 0.3.0+ 中 @deepseek-ai/dsh-tool-fs 新增 readImage / applyPatch 开关，且 applyPatch
+#   默认随 edit 启用并自带文件删除与工程补丁提示词，故显式设置 readImage: false 与
+#   applyPatch: false（Schemastery 0.2.x 会忽略未知键，双版本兼容），同时保留 isolate
+#   fs/attachments 剥离 sandbox_permissions/justification 参数。
 
 - id: agent-preset-registry
   config:
@@ -51,6 +51,9 @@
                 name: '@deepseek-ai/dsh-fs-local'
               - id: tool-fs
                 name: '@deepseek-ai/dsh-tool-fs'
+                config:
+                  readImage: false
+                  applyPatch: false
               - id: fs-search
                 name: '@deepseek-ai/dsh-tool-fs-search'
                 config:
@@ -114,6 +117,9 @@
                 name: '@deepseek-ai/dsh-fs-local'
               - id: tool-fs
                 name: '@deepseek-ai/dsh-tool-fs'
+                config:
+                  readImage: false
+                  applyPatch: false
               - id: fs-search
                 name: '@deepseek-ai/dsh-tool-fs-search'
                 config:
@@ -169,6 +175,9 @@
                 name: '@deepseek-ai/dsh-fs-local'
               - id: tool-fs
                 name: '@deepseek-ai/dsh-tool-fs'
+                config:
+                  readImage: false
+                  applyPatch: false
               - id: fs-search
                 name: '@deepseek-ai/dsh-tool-fs-search'
                 config:
@@ -224,6 +233,9 @@
                 name: '@deepseek-ai/dsh-fs-local'
               - id: tool-fs
                 name: '@deepseek-ai/dsh-tool-fs'
+                config:
+                  readImage: false
+                  applyPatch: false
               - id: fs-search
                 name: '@deepseek-ai/dsh-tool-fs-search'
                 config:
@@ -276,6 +288,9 @@
                 name: '@deepseek-ai/dsh-fs-local'
               - id: tool-fs
                 name: '@deepseek-ai/dsh-tool-fs'
+                config:
+                  readImage: false
+                  applyPatch: false
               - id: fs-search
                 name: '@deepseek-ai/dsh-tool-fs-search'
                 config:

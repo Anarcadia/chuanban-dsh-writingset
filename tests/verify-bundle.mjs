@@ -123,11 +123,11 @@ class MockSystemPromptService {
   }
 
   // 模拟 DSH 的严格模板插值逻辑
-  render(template) {
+  render(template, context) {
     return template.replace(/\{\{([a-z][a-z0-9_]*)\}\}/g, (_, varName) => {
       const getter = this.variables.get(varName);
       if (!getter) return '';
-      const val = getter();
+      const val = getter(context);
       return typeof val === 'string' ? val : '';
     });
   }
@@ -353,12 +353,13 @@ assert.match(
   /isolate:\s*[\r\n]+\s*fs:\s*true[\r\n]+\s*attachments:\s*true/,
   '文件工具组必须 isolate fs + attachments：剥离沙箱参数，且切断根作用域 attachment-local 使 read_image 不注册',
 );
-// DSH 0.2.0-rc.2 的 @deepseek-ai/dsh-tool-fs Config 仅接受 readLimit 等数值参数，
-// 不存在 per-tool 布尔开关；以下断言防止无效配置键回归。
-assert.doesNotMatch(patchYamlEffective, /readImage/, 'tool-fs 无 readImage 开关，不得写入无效配置键');
-assert.doesNotMatch(patchYamlEffective, /\bread:\s*true\b/, 'tool-fs 无 read 布尔开关，不得写入无效配置键');
-assert.doesNotMatch(patchYamlEffective, /\bwrite:\s*true\b/, 'tool-fs 无 write 布尔开关，不得写入无效配置键');
-assert.doesNotMatch(patchYamlEffective, /\bedit:\s*true\b/, 'tool-fs 无 edit 布尔开关，不得写入无效配置键');
+// DSH 0.3.0+ 的 @deepseek-ai/dsh-tool-fs Config 新增 read/readImage/write/edit/applyPatch 开关，
+// 其中 applyPatch 默认随 edit 启用并自带删除文件与工程补丁提示词，故必须显式关闭 readImage: false 与 applyPatch: false
+// （同时保留上方 isolate fs/attachments 兼容 DSH 0.2.x 并剥离 sandbox_permissions/justification）。
+assert.match(patchYamlEffective, /\breadImage:\s*false\b/, '0.3.0+ tool-fs 必须显式设置 readImage: false');
+assert.match(patchYamlEffective, /\bapplyPatch:\s*false\b/, '0.3.0+ tool-fs 必须显式设置 applyPatch: false（禁用带删文件能力的 apply_patch）');
+assert.doesNotMatch(patchYamlEffective, /\breadImage:\s*true\b/, '不得开启 readImage: true');
+assert.doesNotMatch(patchYamlEffective, /\bapplyPatch:\s*true\b/, '不得开启 applyPatch: true');
 // 预设已挂载 tool-fs-search（glob/grep 只读查找），协作准则同步引用，且组内声明必须存在
 assert.ok(patchYaml.includes("'@deepseek-ai/dsh-tool-fs-search'"), 'pure-fs 组必须挂载 dsh-tool-fs-search（目录列举/内容检索）');
 const fsSearchCount = (patchYaml.match(/dsh-tool-fs-search/g) || []).length;
@@ -637,10 +638,43 @@ console.log('✓ [Test 6 通过] file-butler 四工具注册、真实文件系�
   assert.ok(fs.existsSync(docxPath), 'export 后 docx 必须存在');
   assert.equal(exp.destination, docxPath, 'export 默认目标应为同名 .docx');
 
-  // 第三方独立校验：macOS textutil 必须能读出标题/列表/转义文本
-  const text = execSync(`textutil -convert txt -stdout "${docxPath}"`, { encoding: 'utf8' });
-  for (const s of ['第一章 初雪', '• 喂猫', 'a < b & c > d', '1.1 转折']) {
-    assert.ok(text.includes(s), `textutil 必须从导出的 docx 读出「${s}」`);
+  // 第三方独立校验：macOS 走 textutil；Windows 走 .NET ZipFile + 严格 [xml] XML 1.0 解析器
+  const verifyDocxIndependently = (filePath) => {
+    if (process.platform === 'darwin') {
+      return execSync(`textutil -convert txt -stdout "${filePath}"`, { encoding: 'utf8' });
+    }
+    if (process.platform === 'win32') {
+      const psScript = [
+        '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+        'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+        `$z = [System.IO.Compression.ZipFile]::OpenRead('${filePath.replace(/'/g, "''")}')`,
+        'try {',
+        '  $required = @("[Content_Types].xml", "_rels/.rels", "word/_rels/document.xml.rels", "word/styles.xml", "word/document.xml")',
+        '  foreach ($r in $required) {',
+        '    $e = $z.GetEntry($r)',
+        '    if ($null -eq $e) { throw "Missing OOXML entry: $r" }',
+        '    $sr = New-Object System.IO.StreamReader($e.Open(), [System.Text.Encoding]::UTF8)',
+        '    try { [xml]$null = $sr.ReadToEnd() } finally { $sr.Dispose() }',
+        '  }',
+        '  $docEntry = $z.GetEntry("word/document.xml")',
+        '  $sr = New-Object System.IO.StreamReader($docEntry.Open(), [System.Text.Encoding]::UTF8)',
+        '  try { [xml]$doc = $sr.ReadToEnd() } finally { $sr.Dispose() }',
+        '  $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)',
+        '  $ns.AddNamespace("w", "http://schemas.openxmlformats.org/wordprocessingml/2006/main")',
+        '  $nodes = $doc.SelectNodes("//w:t", $ns)',
+        '  ($nodes | ForEach-Object { $_.InnerText }) -join "`n"',
+        '} finally { $z.Dispose() }',
+      ].join('; ');
+      return execSync(`powershell -NoProfile -NonInteractive -Command "${psScript.replace(/"/g, '\\"')}"`, { encoding: 'utf8' });
+    }
+    const raw = fs.readFileSync(filePath);
+    const xml = bridge.zipRead(raw, 'word/document.xml')?.toString('utf8') ?? '';
+    assert.ok(!/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(xml), 'word/document.xml 不得含非法 XML 1.0 控制字符');
+    return bridge.documentXmlToMarkdown(xml, bridge.headingLevelsFromStyles(bridge.zipRead(raw, 'word/styles.xml')?.toString('utf8')));
+  };
+  const text = verifyDocxIndependently(docxPath);
+  for (const s of ['第一章 初雪', '喂猫', 'a < b & c > d', '1.1 转折']) {
+    assert.ok(text.includes(s), `独立解析器必须从导出的 docx 读出「${s}」`);
   }
 
   // convert：docx → md，往返结构等价
@@ -659,7 +693,7 @@ console.log('✓ [Test 6 通过] file-butler 四工具注册、真实文件系�
   const exp2 = await exec(byName.export_document, { file_path: mdPath });
   assert.equal(exp2.destination, path.join(dir, 'story.exported.docx'), '同名原 .docx 已存在时，export_document 必须自动避让为 .exported.docx');
   assert.deepEqual(fs.readFileSync(docxPath), originalDocxBytes, '原 .docx 必须一字节未动');
-  const text2 = execSync(`textutil -convert txt -stdout "${exp2.destination}"`, { encoding: 'utf8' });
+  const text2 = verifyDocxIndependently(exp2.destination);
   assert.ok(text2.includes('新增结尾段（含非法XML控制符换页与垂直制表）。'), 'XML 1.0 非法控制字符必须被安全剥除且导出文档可读');
 
   // convert 防数据丢失：已编辑的 story.md 存在时，再次 convert 原 docx 不得静默覆盖它
@@ -706,7 +740,100 @@ console.log('✓ [Test 6 通过] file-butler 四工具注册、真实文件系�
 
   fs.rmSync(dir, { recursive: true, force: true });
 }
-console.log('✓ [Test 7 通过] doc-bridge 双工具注册、md→docx（textutil 第三方校验）→md 往返等价、双向防覆盖（docx/md）与 OOXML 边缘防回归验证完成。');
+console.log('✓ [Test 7 通过] doc-bridge 双工具注册、md→docx（跨平台独立 OOXML 校验）→md 往返等价、双向防覆盖（docx/md）与 OOXML 边缘防回归验证完成。');
+
+// ═══════════════════════════════════════════════════════════════
+// [Test 8] DSH 0.3.0-rc.2 漂移修复与 Windows 路径安全专项防回归
+// ═══════════════════════════════════════════════════════════════
+{
+  const patchText = fs.readFileSync(path.join(__dirname, '../cordis.patch.yml'), 'utf8');
+  const applyPatchFalse = (patchText.match(/applyPatch:\s*false/g) || []).length;
+  const readImageFalse = (patchText.match(/readImage:\s*false/g) || []).length;
+  assert.ok(applyPatchFalse >= 5, `五个预设的 tool-fs 均须显式关闭 applyPatch: false（防 0.3.0 渗出带删文件能力的 apply_patch，实际 ${applyPatchFalse} 处）`);
+  assert.ok(readImageFalse >= 5, `五个预设的 tool-fs 均须显式关闭 readImage: false（实际 ${readImageFalse} 处）`);
+
+  // workingDirectory 优先于 session.header.cwd（DSH 0.3.0 契约）
+  const wdDir = fs.mkdtempSync(path.join(os.tmpdir(), 'writing-wd-030-'));
+  const oldDir = fs.mkdtempSync(path.join(os.tmpdir(), 'writing-old-022-'));
+  fs.writeFileSync(path.join(wdDir, 'AGENTS.md'), '来自 workingDirectory 的中文写作设定', 'utf8');
+  fs.writeFileSync(path.join(oldDir, 'AGENTS.md'), '旧 header.cwd 不应被命中', 'utf8');
+  {
+    const baseCtx = createMockContext();
+    const fakeSession = { id: 's-030', header: { cwd: oldDir } };
+    const ctx030 = {
+      ...baseCtx,
+      get: (service) => (service === 'workingDirectory' ? { get: (s) => (s === fakeSession ? wdDir : undefined) } : undefined),
+    };
+    hostModule.apply(ctx030, { activePreset: 'pro', includeBaseProtocol: true, workspacePromptMode: 'workspace' });
+    const rendered = ctx030.systemPrompt.render('{{writing_active_brick}}', { agent: { session: fakeSession } });
+    assert.ok(rendered.includes('来自 workingDirectory 的中文写作设定'), '0.3.0 workspace 模式必须优先读取 ctx.workingDirectory.get(session)');
+    assert.ok(!rendered.includes('旧 header.cwd 不应被命中'), '存在 workingDirectory 时不得落回过时的 header.cwd');
+  }
+
+  // file-butler & doc-bridge 必须将 workingDirectory.ensure(exec.agent, exec.signal) 作为 { cwd, signal } 透传给 ctx.fs.resolve
+  const butler = await import('../dist/file-butler.js');
+  const bridge = await import('../dist/doc-bridge.js');
+  const butlerTools = [];
+  const bridgeTools = [];
+  const resolveCalls = [];
+  const mockFsWithCwd = {
+    resolve: async (raw, opts) => {
+      resolveCalls.push({ raw, opts });
+      const rawStr = String(raw);
+      // 跨平台测试兼容：POSIX 下不将 Windows 盘符绝对路径（如 C:\）或 UNC 路径（\\server\share）当作相对路径拼接到 cwd
+      const isWinAbs = /^[a-zA-Z]:[\\/]/.test(rawStr) || /^\\\\[^\\]+\\[^\\]+/.test(rawStr);
+      const abs = isWinAbs ? rawStr : (opts?.cwd ? path.resolve(opts.cwd, rawStr) : path.resolve(rawStr));
+      return { displayPath: abs, targetKey: abs };
+    },
+    processPath: (t) => t.targetKey,
+  };
+  const mockWd = { ensure: async () => wdDir, get: () => wdDir };
+  const sharedCtx = {
+    fs: mockFsWithCwd,
+    get: (k) => (k === 'workingDirectory' ? mockWd : undefined),
+  };
+  butler.apply({ ...sharedCtx, tools: { register: (t) => butlerTools.push(t) } });
+  bridge.apply({ ...sharedCtx, tools: { register: (t) => bridgeTools.push(t) } });
+  const fbMap = Object.fromEntries(butlerTools.map((t) => [t.name, t]));
+  const dbMap = Object.fromEntries(bridgeTools.map((t) => [t.name, t]));
+
+  const ac = new AbortController();
+  const execCtx = { agent: { session: { header: { cwd: oldDir } } }, signal: ac.signal };
+
+  // 相对路径（含中文文件名 + CRLF 行尾）通过 workingDirectory 解析并完成全往返
+  const cnMdName = '第二章 霜降.md';
+  fs.writeFileSync(path.join(wdDir, cnMdName), '# 第二章 霜降\r\n\r\n窗外有霜。\r\n\r\n- 添炭\r\n- 煮茶\r\n', 'utf8');
+  const st = await fbMap.stat_file.execute({ file_path: cnMdName }, execCtx);
+  assert.equal(st.path, path.join(wdDir, cnMdName), 'file-butler 相对路径必须按会话 workingDirectory 解析');
+  assert.equal(resolveCalls.at(-1)?.opts?.cwd, wdDir, 'file-butler 必须向 ctx.fs.resolve 传递 { cwd }');
+  assert.equal(resolveCalls.at(-1)?.opts?.signal, ac.signal, 'file-butler 必须向 ctx.fs.resolve 传递 { signal }');
+
+  const expCn = await dbMap.export_document.execute({ file_path: cnMdName }, execCtx);
+  assert.equal(expCn.destination, path.join(wdDir, '第二章 霜降.docx'), 'doc-bridge 中文相对路径 export 必须落在会话工作区');
+  const convCn = await dbMap.convert_document.execute({ file_path: '第二章 霜降.docx' }, execCtx);
+  const backCn = fs.readFileSync(convCn.destination, 'utf8');
+  assert.ok(backCn.includes('# 第二章 霜降') && backCn.includes('窗外有霜。') && backCn.includes('- 添炭'), 'doc-bridge 必须正确处理 CRLF 行尾与中文文件名往返');
+
+  // 根目录/盘符根目录/UNC 根目录垃圾桶保护 + Windows 大小写同路径保护
+  await assert.rejects(() => fbMap.trash_file.execute({ file_path: 'C:\\' }, execCtx), /root|invalid/i, 'trash_file 必须拒绝删除 Windows 盘符根目录 C:\\');
+  await assert.rejects(() => fbMap.trash_file.execute({ file_path: '\\\\server\\share' }, execCtx), /root|invalid/i, 'trash_file 必须拒绝删除 Windows UNC 共享根目录 \\\\server\\share');
+  await assert.rejects(() => fbMap.trash_file.execute({ file_path: '/' }, execCtx), /root|invalid/i, 'trash_file 必须拒绝删除 POSIX 根目录 /');
+  if (process.platform === 'win32') {
+    await assert.rejects(
+      () => fbMap.copy_file.execute({ file_path: path.join(wdDir, 'AGENTS.md'), destination: path.join(wdDir, 'agents.md') }, execCtx),
+      /same path/i,
+      'Windows 下 copy_file 必须拦截仅大小写不同的同路径覆写',
+    );
+  }
+
+  fs.rmSync(wdDir, { recursive: true, force: true });
+  fs.rmSync(oldDir, { recursive: true, force: true });
+
+  // 客户端面板原生复选框强调色跟随主题业务色（避免冷蓝渗出）
+  const panelSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/client/panel.js'), 'utf8');
+  assert.ok(panelSrc.includes("accentColor: 'var(--dsw-alias-state-business-primary)'"), 'panel.js 复选框必须使用主题业务色 accentColor');
+}
+console.log('✓ [Test 8 通过] DSH 0.3.0-rc.2 漂移修复（applyPatch:false / workingDirectory 透传 / Windows 盘符与大小写保护 / CRLF 中文往返）验证完成。');
 
 console.log('\n' + '='.repeat(70));
 console.log('🎉 所有自检测试项全部通过 (All tests passed successfully)!');

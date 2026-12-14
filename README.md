@@ -128,9 +128,9 @@ DSH 原生的 `minimal` 模式之所以不能直接用来写东西，是因为�
   - **为什么不建议与其它系统提示词插件同开**：因为 `complete: true` 是独占截断机制，若同时启用其它修改初始 Persona 或拦截 System Prompt 的插件，两者会互相覆盖或拼出混乱指令。
 - **静音沙箱与审批长文（`includeRuntimeContext: false`）**：关掉运行时沙箱策略与审批机制的冗长说明，只留必需的当前工作目录路径感知。
 - **收敛为纯净写作工具面（零 Shell 执行通道，`isolate: { fs: true, attachments: true }`）**：
-  - **基础读写（`@deepseek-ai/dsh-tool-fs`）**：在独立作用域挂载 `read`、`write`、`edit`，切断根作用域 `read_image` 的自动注册，并剥离 `sandbox_permissions` 与 `justification` 参数。
+  - **基础读写（`@deepseek-ai/dsh-tool-fs`）**：在独立作用域挂载 `read`、`write`、`edit`，在 DSH `0.3.0+` 显式关闭 `readImage: false` 与 `applyPatch: false`（封堵带永久删文件能力的 `apply_patch` 与编程补丁提示词），并保留 `isolate: { fs: true, attachments: true }` 兼容 0.2.x 且剥离 `sandbox_permissions` 与 `justification` 参数。
   - **只读查找（v0.2.0，`@deepseek-ai/dsh-tool-fs-search`）**：挂载 `glob`（列举文件，100 条上限 + 溢出清单；注：`*.md` 为全树递归，`/*.md` 为根层锚定，仅返回文件不返回目录名）与 `grep`（正则全文检索带行号）。
-  - **文件整理（v0.3.0，`file-butler`）**：提供 `copy_file`、`move_file`、`trash_file`、`stat_file` 四个服务端纯路径工具——长稿与二进制流转不经过模型上下文；`copy_file` 与 `move_file` 默认 `overwrite: false` 防误覆写（目标传目录名时自动拼入同名文件）；`trash_file` 将文件移入 `~/.Trash`（带毫秒时间戳与防碰撞序号，可手动恢复，不承诺 Finder「放回原处」元数据），绝不永久删除。
+  - **文件整理（v0.3.0 / v0.3.1 跨端加固，`file-butler`）**：提供 `copy_file`、`move_file`、`trash_file`、`stat_file` 四个服务端纯路径工具——长稿与二进制流转不经过模型上下文；接入 DSH `0.3.0+` `ctx.workingDirectory.ensure` 会话相对路径透传；`copy_file` 与 `move_file` 默认 `overwrite: false` 防误覆写（含 Windows 大小写无关同路径/子目录拦截与跨卷容错）；`trash_file` 将文件移入可恢复回收站（macOS/Linux 为 `~/.Trash`，Windows 为 `%USERPROFILE%\.Trash`，拦截根目录/盘符根/UNC 共享根），绝不永久删除。
   - **Word 单向文档桥（v0.3.0，`doc-bridge`）**：零外部依赖提供 `convert_document`（`.docx` → `.md`）与 `export_document`（`.md` → 新建 `.docx`）。定位为**内容级单向转换**：保留正文段落、标题层级（H1–H6）与列表项，表格拍平为正文行，行内粗斜体等样式不保留；内置**双向防覆盖保护**——目标 `.md` 已存在时自动派生 `<name>.converted.md`，目标 `.docx` 已存在时自动派生 `<name>.exported.docx`，绝不修改或覆盖原稿。
   - *(注：会话中另有宿主运行时自带的 `working_directory` 与 `load_workspace_dependencies`，非本插件注册。)*
 - **保留长文会话压缩**：内置 `@deepseek-ai/dsh-compaction-basic` 与 `/compact` 指令，长篇连载讨论可随时压缩上下文。
@@ -151,7 +151,7 @@ node scripts/switch-preset.mjs --show pro
 # 一键切换默认预设（pro / play / rp / pure / pro-v1）
 node scripts/switch-preset.mjs play
 
-# 运行内置 7 项全链路自检测试套件
+# 运行内置 8 项全链路自检测试套件
 npm test
 ```
 

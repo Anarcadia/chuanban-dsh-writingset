@@ -91,6 +91,7 @@ function WritingPanel(props) {
     h('label', { key: 'base', style: S.row }, [
       h('input', {
         key: 'i', type: 'checkbox', disabled, checked: cfg.includeBaseProtocol,
+        style: { accentColor: 'var(--dsw-alias-state-business-primary)' },
         onChange: (e) => props.set('includeBaseProtocol', e.target.checked),
       }),
       '附加「文档与工具协作准则」（去工程化底座）',
